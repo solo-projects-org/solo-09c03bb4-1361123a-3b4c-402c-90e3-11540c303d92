@@ -5,12 +5,12 @@
 <section class="page-head">
   <div>
     <h1>制表记录（快照清单）</h1>
-    <p class="lead">每次“开始制表”都会冻结当时的全部依据并生成整册核查 CSV。
-      之后上传的更正不会改变历史清单；可随时重新下载。</p>
+    <p class="lead">每次“开始制表”都冻结当时已入库的依据并逐张生成整册核查 CSV，成品落盘保存。
+      制表期间他人仍可提交更正，但每份清单只采用本次制表开始时刻的依据；可随时按编号重新下载，重启服务后依然有效。</p>
   </div>
   <div class="head-actions">
     <form method="post" action="{{ url_for('web.tabulate') }}">
-      <button type="submit" class="btn btn-primary">新建制表快照</button>
+      <button type="submit" class="btn btn-primary">新建制表</button>
     </form>
     <a class="btn btn-ghost" href="{{ url_for('web.index') }}">返回核查台</a>
   </div>
@@ -22,29 +22,30 @@
     <table class="data-table">
       <thead>
         <tr>
-          <th>#</th><th>开始时间</th><th>完成时间</th><th>状态</th>
-          <th>照片</th><th>依据</th><th>依据对</th><th>待补证</th><th>操作</th>
+          <th>制表编号</th><th>开始时间</th><th>完成时间</th><th>状态</th>
+          <th>照片</th><th>依据</th><th>互证对</th><th>待补证</th><th>清单行数</th><th>操作</th>
         </tr>
       </thead>
       <tbody>
       {% for r in reports %}
         <tr>
-          <td>{{ r.id }}</td>
+          <td>#{{ r.id }}</td>
           <td class="nowrap">{{ r.started_at }}</td>
           <td class="nowrap">{{ r.finished_at or '—' }}</td>
           <td>
             {% if r.status == 'ready' %}<span class="tag tag-ok">已生成</span>
             {% elif r.status == 'running' %}<span class="tag tag-warn">制表中</span>
-            {% else %}<span class="tag tag-error">失败</span>{% endif %}
+            {% else %}<span class="tag tag-error" title="{{ r.message }}">失败</span>{% endif %}
           </td>
           <td>{{ r.photo_count }}</td>
           <td>{{ r.basis_count }}</td>
           <td><strong>{{ r.pair_count }}</strong></td>
           <td>{{ r.pending_photo_count }}</td>
+          <td>{{ r.record_count }}</td>
           <td class="row-actions">
             <a class="btn btn-small btn-secondary" href="{{ url_for('web.report_detail', report_id=r.id) }}">查看</a>
             {% if r.status == 'ready' %}
-            <a class="btn btn-small btn-primary" href="{{ url_for('web.report_download', report_id=r.id) }}">下载 CSV</a>
+            <a class="btn btn-small btn-primary" href="{{ url_for('web.report_download', report_id=r.id) }}">下载完整清单</a>
             {% endif %}
           </td>
         </tr>
@@ -52,6 +53,7 @@
       </tbody>
     </table>
   </div>
+  <p class="hint">下载入口只提供完整清单；网页预览在详情页展示前 100 条记录与全册统计。</p>
   {% else %}
   <div class="empty-state">
     <h2>还没有制表记录</h2>

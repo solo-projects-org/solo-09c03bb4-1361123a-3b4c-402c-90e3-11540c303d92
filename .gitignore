@@ -3,6 +3,10 @@ data/
 *.sqlite
 *.sqlite3
 
+# 本地引导/演示脚本与产物
+.bootstrap/
+.demo/
+
 # Python
 __pycache__/
 *.py[cod]

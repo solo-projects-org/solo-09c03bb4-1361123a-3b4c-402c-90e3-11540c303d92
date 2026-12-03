@@ -7,6 +7,8 @@ services:
       - "8000:8000"
     environment:
       DB_PATH: /data/archive.db
+      # 制表成品 CSV 落盘目录（与数据库同在挂载卷，服务重启后成品仍可按编号下载）
+      REPORTS_DIR: /data/reports
       # 首次启动自动载入 samples/sample_basis.csv，打开网页即可试用
       AUTO_SEED_SAMPLE: "1"
       SECRET_KEY: ${SECRET_KEY:-archive-checker-demo-key}

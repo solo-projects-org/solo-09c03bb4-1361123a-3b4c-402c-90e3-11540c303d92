@@ -1,8 +1,11 @@
-"""Flask 路由：页面、上传合并、即时导出、快照制表、样例与 API。"""
+"""Flask 路由：页面、上传合并、快照制表、样例与 API。
+
+清单只通过“制表”产出：每次制表冻结开始时刻的依据，成品 CSV 落盘保存，
+可按制表编号反复下载（服务重启后仍可用）；不再提供按当前数据即时拼装的清单。
+"""
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from urllib.parse import quote
 
@@ -16,15 +19,16 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_file,
     send_from_directory,
     url_for,
 )
 
-from .analysis import analyze_rows, checklist_dicts
+from .analysis import analyze_rows
 from .csv_format import CHECKLIST_HEADERS
 from .db import get_db
 from .importer import BatchRejected, import_csv_text, reset_all
-from .reports import get_report, list_reports, start_report
+from .reports import PREVIEW_LIMIT, get_report, list_reports, preview_records, report_csv_path, start_report
 
 bp = Blueprint("web", __name__)
 
@@ -179,36 +183,59 @@ def api_upload():
     return jsonify(ok=True, summary=summary, state=_state_payload(db))
 
 
-# ---- 即时导出（按当前库内依据） ---------------------------------------------
-
-@bp.get("/export.csv")
-def export_csv():
-    from .analysis import build_checklist_csv
-
-    csv_text, stats = build_checklist_csv(_all_basis_rows(get_db()))
-    filename = f"整册核查清单-即时-{_stamp()}.csv"
-    current_app.logger.info("即时导出清单：%s", stats)
-    return _csv_response(csv_text, filename)
-
-
 # ---- 快照制表 ---------------------------------------------------------------
 
 @bp.post("/tabulate")
 def tabulate():
     db = get_db()
-    report_id = start_report(db)
-    if request.form.get("download") or request.args.get("download") == "1":
-        report = get_report(db, report_id)
-        return _csv_response(
-            report["csv_text"], f"整册核查清单-制表{report_id}-{_stamp()}.csv"
+    result = start_report(db, current_app.config["REPORTS_DIR"])
+    report_id = result["id"]
+    wants_download = request.form.get("download") or request.args.get("download") == "1"
+
+    if result["status"] != "ready":
+        # 生成或写盘失败：记录已置 failed，跳到详情页展示失败原因，不提供下载
+        flash(
+            f"制表 #{report_id} 生成失败，已在制表记录中标注原因；"
+            f"库内依据未受影响，可修正后重新制表。",
+            "error",
         )
+        return redirect(url_for("web.report_detail", report_id=report_id))
+
+    if wants_download:
+        report = get_report(db, report_id)
+        return _send_report_file(report)
+
     flash(
-        f"已开始制表（记录 #{report_id}）：清单已锁定「开始制表」时刻的依据快照，"
-        f"共 {get_report(db, report_id)['pair_count']} 个依据对、"
-        f"{get_report(db, report_id)['pending_photo_count']} 张待补证照片。",
+        f"已完成制表（记录 #{report_id}）：清单已锁定「开始制表」时刻的依据快照，"
+        f"共 {result['pair_count']} 个依据对、{result['pending_count']} 张待补证照片；"
+        f"成品已保存，随时可按制表编号下载。",
         "success",
     )
     return redirect(url_for("web.report_detail", report_id=report_id))
+
+
+def _send_report_file(report) -> Response:
+    """下载完整清单：新版从成品文件发送，旧版回退到内嵌 csv_text。"""
+    path = report_csv_path(report, current_app.config["REPORTS_DIR"])
+    filename = f"整册核查清单-制表{report['id']}-{_stamp()}.csv"
+    if path is not None:
+        if not path.is_file():
+            abort(404)
+        response = send_file(
+            str(path),
+            mimetype="text/csv",
+            as_attachment=True,
+            download_name=filename,
+        )
+    else:
+        # 旧库记录：成品文本内嵌在数据库，按原内容提供下载
+        response = _csv_response(report["csv_text"], filename)
+    # 文件名同时给 ASCII 回退与 RFC 5987 中文名
+    response.headers["Content-Disposition"] = (
+        f"attachment; filename=checklist-{report['id']}.csv; "
+        f"filename*=UTF-8''{quote(filename)}"
+    )
+    return response
 
 
 @bp.get("/reports")
@@ -221,15 +248,14 @@ def report_detail(report_id: int):
     report = get_report(get_db(), report_id)
     if report is None:
         abort(404)
-    snapshot_rows = json.loads(report["snapshot_json"])
-    analysis = analyze_rows(snapshot_rows)
-    records = checklist_dicts(analysis)
+    records, has_more = preview_records(report, current_app.config["REPORTS_DIR"])
     return render_template(
         "report_detail.html",
         report=report,
         records=records,
+        has_more=has_more,
+        preview_limit=PREVIEW_LIMIT,
         headers=CHECKLIST_HEADERS,
-        analysis=analysis,
     )
 
 
@@ -238,9 +264,9 @@ def report_download(report_id: int):
     report = get_report(get_db(), report_id)
     if report is None:
         abort(404)
-    return _csv_response(
-        report["csv_text"], f"整册核查清单-制表{report_id}-{_stamp()}.csv"
-    )
+    if report["status"] != "ready":
+        abort(404)
+    return _send_report_file(report)
 
 
 # ---- 样例文件与一键载入 / 重置 ----------------------------------------------
@@ -280,8 +306,8 @@ def seed_sample(name: str):
 
 @bp.post("/reset")
 def reset():
-    reset_all(get_db())
-    flash("已清空全部依据、批次记录与制表记录，可重新载入样例或上传 CSV。", "success")
+    reset_all(get_db(), current_app.config["REPORTS_DIR"])
+    flash("已清空全部依据、批次记录、制表记录与成品文件，可重新载入样例或上传 CSV。", "success")
     return redirect(url_for("web.index"))
 
 

@@ -215,10 +215,34 @@ def import_csv_file(
     return import_csv_text(conn, data, filename=path.name, kind=kind)
 
 
-def reset_all(conn: sqlite3.Connection) -> None:
-    """清空依据、批次与制表记录（试用/重置用）。"""
+def reset_all(conn: sqlite3.Connection, reports_dir: str | Path | None = None) -> None:
+    """清空依据、批次与制表记录（试用/重置用）。
+
+    reports_dir 给定时，同时删除新版制表落盘的成品 CSV（含残留临时文件），
+    避免留下数据库里已无记录的孤儿文件。
+    """
+    product_names = [
+        row[0]
+        for row in conn.execute(
+            "SELECT csv_path FROM reports WHERE csv_path IS NOT NULL AND csv_path <> ''"
+        ).fetchall()
+    ]
     conn.execute("DELETE FROM basis")
     conn.execute("DELETE FROM batches")
     conn.execute("DELETE FROM reports")
     conn.execute("DELETE FROM sqlite_sequence WHERE name IN ('batches','reports')")
     conn.commit()
+
+    if reports_dir is not None:
+        directory = Path(reports_dir)
+        if directory.is_dir():
+            for name in product_names:
+                try:
+                    (directory / name).unlink()
+                except OSError:
+                    pass
+            for tmp in directory.glob(".report-*.tmp"):
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass

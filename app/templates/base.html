@@ -19,7 +19,6 @@
     <nav class="main-nav">
       <a href="{{ url_for('web.index') }}" class="{{ 'active' if request.endpoint == 'web.index' }}">核查台</a>
       <a href="{{ url_for('web.report_list') }}" class="{{ 'active' if request.endpoint in ('web.report_list','web.report_detail') }}">制表记录</a>
-      <a href="{{ url_for('web.export_csv') }}">即时清单 CSV</a>
       <a href="#rules">判定规则</a>
     </nav>
   </div>

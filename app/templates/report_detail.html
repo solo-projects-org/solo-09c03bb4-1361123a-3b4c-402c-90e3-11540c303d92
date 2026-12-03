@@ -7,12 +7,16 @@
     <h1>整册核查清单 #{{ report.id }}</h1>
     <p class="lead">
       制表开始于 <b>{{ report.started_at }}</b>，完成于 <b>{{ report.finished_at or '—' }}</b>。
-      本清单完全由开始时刻的依据快照生成；此后的上传更正不影响本文件。
+      {% if report.csv_path %}
+      本清单完全由「开始制表」时刻已入库的依据逐张计算，制表期间他人的更正不计入；成品已落盘，服务重启后仍可按编号下载。
+      {% else %}
+      这是改版前生成的历史清单，按当时保存的原内容预览和下载。
+      {% endif %}
     </p>
   </div>
   <div class="head-actions">
     {% if report.status == 'ready' %}
-    <a class="btn btn-primary" href="{{ url_for('web.report_download', report_id=report.id) }}">下载整册核查 CSV</a>
+    <a class="btn btn-primary" href="{{ url_for('web.report_download', report_id=report.id) }}">下载完整清单 CSV</a>
     {% endif %}
     <a class="btn btn-secondary" href="{{ url_for('web.report_list') }}">全部制表记录</a>
     <a class="btn btn-ghost" href="{{ url_for('web.index') }}">返回核查台</a>
@@ -22,18 +26,23 @@
 <section class="stat-grid">
   <div class="stat-card"><span class="stat-num">{{ report.photo_count }}</span><span class="stat-label">快照照片数</span></div>
   <div class="stat-card"><span class="stat-num">{{ report.basis_count }}</span><span class="stat-label">快照依据数</span></div>
-  <div class="stat-card stat-warn"><span class="stat-num">{{ report.pair_count }}</span><span class="stat-label">入选依据对</span></div>
+  <div class="stat-card stat-warn"><span class="stat-num">{{ report.pair_count }}</span><span class="stat-label">互证对（依据对）</span></div>
   <div class="stat-card stat-muted"><span class="stat-num">{{ report.pending_photo_count }}</span><span class="stat-label">待补证照片</span></div>
 </section>
 
 {% if report.status == 'failed' %}
 <section class="card">
-  <div class="flash flash-error">制表生成失败：{{ report.message }}</div>
+  <div class="flash flash-error">
+    <div class="flash-title">制表失败：本次清单未生成</div>
+    <span>{{ report.message }}</span>
+  </div>
+  <p class="hint">该记录不提供下载；库内依据未受影响，可回到核查台重新发起制表。</p>
 </section>
-{% endif %}
-
+{% else %}
 <section class="card">
-  <h2>清单预览（与下载的 CSV 同内容）</h2>
+  <h2>清单预览（前 {{ preview_limit }} 条记录）
+    <span class="subtitle">预览仅展示前 {{ preview_limit }} 条；下载入口提供完整清单，列、编码与排序规则不变（依据对在前、待补证在后）</span>
+  </h2>
   <div class="table-wrap">
     <table class="data-table checklist-table">
       <thead>
@@ -50,5 +59,9 @@
       </tbody>
     </table>
   </div>
+  {% if has_more %}
+  <p class="hint">预览已截断：仅显示前 {{ preview_limit }} 条，完整清单请点击右上角「下载完整清单 CSV」。</p>
+  {% endif %}
 </section>
+{% endif %}
 {% endblock %}

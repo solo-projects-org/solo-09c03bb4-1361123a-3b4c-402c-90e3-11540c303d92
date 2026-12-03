@@ -1,10 +1,17 @@
 """老照片依据核查台 —— Flask 应用包。"""
 
 import os
+from pathlib import Path
 
 from flask import Flask
 
-from .config import SAMPLES_DIR, STATIC_DIR, TEMPLATES_DIR, default_db_path
+from .config import (
+    SAMPLES_DIR,
+    STATIC_DIR,
+    TEMPLATES_DIR,
+    default_db_path,
+    default_reports_dir,
+)
 from .db import close_db, init_db
 from .web import bp as web_bp
 
@@ -18,6 +25,7 @@ def create_app(config: dict | None = None) -> Flask:
     )
     app.config.update(
         DB_PATH=default_db_path(),
+        REPORTS_DIR=default_reports_dir(),
         SAMPLES_DIR=str(SAMPLES_DIR),
         SECRET_KEY=os.environ.get("SECRET_KEY", "archive-checker-dev-key"),
         MAX_CONTENT_LENGTH=16 * 1024 * 1024,  # 上传 CSV 上限 16MB
@@ -27,6 +35,7 @@ def create_app(config: dict | None = None) -> Flask:
         app.config.update(config)
 
     init_db(app.config["DB_PATH"])
+    Path(app.config["REPORTS_DIR"]).mkdir(parents=True, exist_ok=True)
     app.teardown_appcontext(close_db)
     app.register_blueprint(web_bp)
     return app

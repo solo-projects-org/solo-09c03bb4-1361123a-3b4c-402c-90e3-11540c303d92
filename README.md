@@ -4,9 +4,11 @@
 上传“照片依据”CSV，自动按 **年份区间相交** 且 **追溯所得原件互不重叠** 筛选依据对，
 下载整册核查 CSV；没有符合条件依据对的照片标为 **待补证**。
 
-- 技术栈：Python 3.11+ / Flask 3 / SQLite（标准库 sqlite3）/ Gunicorn / Docker Compose
+- 技术栈：Python 3.11+ / Flask 3 / SQLite（标准库 sqlite3，WAL 模式）/ Gunicorn / Docker Compose
 - 无前端构建、无外部 CDN，页面样式与脚本全部本地提供
-- 所有判定逻辑、导入事务、快照制表都有 `tests/` 下的 31 个自测用例覆盖
+- 制表按 **单张照片流式取数**，工作内存只含“一张照片的依据、计算结果 + 固定缓冲”，
+  成品 CSV 落盘到挂载卷，服务重启后仍可按制表编号下载
+- 所有判定逻辑、导入事务、流式制表、快照隔离、旧库迁移都有 `tests/` 下的 39 个自测用例覆盖
 
 ---
 
@@ -146,11 +148,18 @@ P1,O1,1929-1941,
    - 任一问题 → 整批不写入任何 `basis`，原依据原样保留，仅在 `batches` 表留
      `rejected` 审计记录，页面/API 返回带行号与依据号的中文错误清单；
    - 全部通过才在一个事务里 upsert 并记录 `accepted` 批次。
-6. **制表快照**：点击“开始制表”时，先把当时全部依据序列化为
-   `reports.snapshot_json` 并落一条报表记录，清单 CSV 只从该快照计算、永久保存。
-   制表之后（甚至制表“期间”）仍可上传更正，但任何历史清单都采用**开始制表时**
-   的依据；每次制表都是一条不可变记录，可在“制表记录”页反复下载。
-   首页另有 `/export.csv` 提供按当前最新数据即时生成的清单（不等同快照）。
+6. **流式制表与快照隔离**：点击“开始制表”时打开一个只读长事务连接（数据库运行在
+   WAL 模式），借 MVCC 冻结“开始制表”时刻已入库的依据；随后**逐张照片**取数、计算并写盘。
+   - 制表期间其他人仍可提交更正，但本次清单（互证对、待补证项、全册统计）一律只采用
+     制表开始时的依据，看不到期间的任何写入；
+   - 工作内存只包含“当前一张照片的依据、它的计算结果”和固定大小的写入缓冲，
+     不把整册依据或整份清单读进内存；待补证行随算随写旁路临时文件，
+     全部互证对写完后再用定长缓冲拼接到清单尾部，保证“依据对在前、待补证在后”；
+   - 成品先写同目录临时文件再原子改名为 `reports/report-<制表编号>.csv`（与数据库同在
+     挂载卷），服务重启后仍可按编号反复下载；数据库只存成品路径与统计，不再存全量快照；
+   - 生成或写盘报错时该条制表记录置为 `failed` 并写明原因、清理半成品，不提供下载；
+   - 旧库中以 `snapshot_json/csv_text` 内嵌保存的历史清单，迁移后**按原内容**预览和下载，
+     不重新计算。
 
 ### 下载的 CSV 列
 
@@ -170,12 +179,16 @@ P1,O1,1929-1941,
 
 - `/` 核查台：统计卡片、上传（文件或粘贴文本）、样例下载/一键载入/试传坏批、
   入选依据对表、待补证照片表、逐张追溯明细、最近批次记录、规则说明。
-- `/reports` 制表记录列表；`/reports/<id>` 清单预览；`/reports/<id>/download` 下载快照 CSV。
-- `POST /tabulate`：创建快照制表；表单按钮“制表并直接下载 CSV”带 `download=1` 时直接返回文件。
+- `/reports` 制表记录列表；`/reports/<id>` 清单预览（**前 100 条记录** + 全册统计，
+  超出有截断提示）；`/reports/<id>/download` 下载**完整清单**成品 CSV。
+- `POST /tabulate`：创建制表并逐张流式生成；表单按钮“制表并直接下载完整清单”带
+  `download=1` 时直接返回文件。失败时跳转详情页并在制表记录标注失败原因。
 - `POST /upload`：表单上传（multipart 字段 `file`，或表单字段 `csv_text`），
   成功/失败均重定向回首页并显示闪存消息。
-- `POST /seed-sample/<name>`：白名单样例一键载入；`POST /reset`：清空重置。
+- `POST /seed-sample/<name>`：白名单样例一键载入；`POST /reset`：清空重置（含成品文件）。
 - `GET /sample-files/<name>`：下载 `samples/` 下白名单文件；`GET /healthz` 健康检查。
+
+> 下载入口只提供按制表编号的完整清单；已移除旧版按当前数据即时拼装的 `/export.csv`。
 
 JSON / 程序化接口：
 
@@ -190,9 +203,9 @@ curl -X POST http://localhost:8000/api/upload -H 'Content-Type: application/json
 # 当前状态（统计 + 全部依据对 + 待补证 + 逐照片节点/追溯）
 curl http://localhost:8000/api/state
 
-# 即时清单 / 快照制表
-curl -OJ http://localhost:8000/export.csv
-curl -X POST http://localhost:8000/tabulate -d 'download=1' -o checklist.csv
+# 制表（返回 302 到 /reports/<id>）；下载完整清单
+curl -X POST http://localhost:8000/tabulate
+curl -OJ http://localhost:8000/reports/1/download
 ```
 
 `/api/upload` 成功返回 `{ok:true, summary:{...}, state:{...}}`；
@@ -214,12 +227,12 @@ curl -X POST http://localhost:8000/tabulate -d 'download=1' -o checklist.csv
 │   ├── graph.py           # 引用图、缺失/循环校验、原件追溯
 │   ├── analysis.py        # 配对判定、清单记录与 CSV 生成
 │   ├── importer.py        # 整批校验 + 原子合并/退回
-│   ├── reports.py         # 制表快照
+│   ├── reports.py         # 流式制表：快照取数、逐张写盘、成品落盘、旧版读取
 │   ├── web.py             # 路由与 API
 │   ├── templates/         # base/index/reports/report_detail
 │   └── static/styles.css
 ├── samples/               # 可试用样例（含两个应退回的坏批）
-├── tests/                 # 31 个 unittest（判定/导入/HTTP/快照）
+├── tests/                 # 39 个 unittest（判定/导入/HTTP/流式制表/大册/旧库迁移）
 ├── scripts/selftest.sh
 ├── Dockerfile
 ├── docker-entrypoint.sh
@@ -229,34 +242,55 @@ curl -X POST http://localhost:8000/tabulate -d 'download=1' -o checklist.csv
 ```
 
 数据库三张表：`basis`（依据，主键 `(photo_no,basis_no)`）、`batches`（批次审计）、
-`reports`（制表快照与 CSV 全文）。
+`reports`（制表元数据、统计与成品文件名）。数据库固定 WAL 模式；成品 CSV 存放在
+`REPORTS_DIR`（容器内 `/data/reports`，与数据库同在 `archive-data` 卷）。
+旧库的 `reports` 表在启动时自动迁移：放宽 `snapshot_json` 为可空、新增 `csv_path` 与
+`record_count` 列，历史记录内容原样保留。
 
 ---
 
 ## 七、自测与实测记录
 
-- `python -m unittest discover -s tests -v`：**31 个用例全部通过**，覆盖
+- `python -m unittest discover -s tests -v`：**39 个用例全部通过**，覆盖
   样例精确对数（11 对 / 3 待补证；第二批后 13 对 / 2 待补证）、
   含首尾端点相交、多原件集合、共享原件排除、缺失引用/循环（含替换引入的环）整批退回且原数据不变、
-  批内重复键、坏年份、GBK 与四列区间表头、无表头五列、BOM 输出、
-  Flask test client 全流程，以及**制表后再上传、旧清单字节不变**的快照隔离。
-- 另在本机用与容器相同的 Gunicorn 命令（`app:create_app()`，2 worker + gthread）
-  起服务，用 curl 实测：健康检查、`/api/state` 统计、`/export.csv` 内容、
-  坏批 API 400 与表单 302+中文错误闪存、`/tabulate` 生成 #1、
-  上传第二批后 `reports/1/download` 与首次下载 `cmp` 完全一致且不含 `D9`、
-  新制表 #2 含 `D9` 与新对、页面与静态资源 200、样例下载与一键载入。
+  批内重复键、坏年份、GBK 与四列区间表头、无表头五列、BOM 输出、Flask test client 全流程，以及：
+  - **流式制表与旧引擎逐字节一致**（列、UTF-8 BOM、`\r\n`、依据对在前待补证在后）；
+  - **制表期间并发提交更正**：快照只读事务看不到中途写入，旧清单不含更正、不含 `D9`，
+    之后再次制表才包含更正（13 对、含 `D9`），旧成品文件始终不变；
+  - **大册（300 张照片、1801 条依据）**：逐张处理，任何一次计算只拿到单张照片的依据，
+    成品与旧引擎一致、数据库不存全量快照；
+  - **预览截断**：120 条记录只预览前 100 条、完整下载仍是全部；
+  - **生成失败**：模拟写盘故障，记录置 `failed`、写明原因、无下载入口、无临时半成品残留，恢复后可重新制表；
+  - **重启持久化**：用同一 DB/成品目录重建应用（等价重启）后，成品按编号下载、字节不变；
+  - **旧库迁移**：旧 schema（`snapshot_json` 非空、无 `csv_path`）自动升级且数据不丢，
+    旧清单按原 `csv_text` 预览和下载，迁移后新制表走新版落盘流程。
+- 本机用与容器相同的 Gunicorn 命令（`app:create_app()`，2 worker + gthread）实测：
+  - 健康检查、页面与静态资源 200、坏批 API 400、表单 302 + 中文错误闪存；
+  - 406 张照片、2019 条依据上，制表进行到一半并发上传第二批：清单 #1 仍为制表开始时的
+    4011 对 / 4 待补证且不含 `D9`，制表 #2 为 4013 对 / 3 待补证且含 `D9` 的两个新对；
+  - 只读成品目录触发制表失败：`reports` 记录 `failed` + 中文原因、下载返回 404、目录无残留，
+    恢复写权限后重新制表成功；
+  - 停止并重启 Gunicorn 后，`reports/1/download`、`reports/2/download` 的 MD5 与重启前完全一致；
+  - **工作内存基准（10 万条依据 / 2 万张照片 / 20 万个互证对）**：
+    流式制表 Python 峰值 **6.17 MiB**、耗时约 24s；对照的旧“整册读入+全量分析+拼整份 CSV”
+    峰值 **374.62 MiB**（流式约为其 1/60），成品 20 万行内容与统计正确。
 
 > 说明：构建本交付物的沙箱内没有 Docker daemon / docker CLI（也无 root），
 > 因此未能在该沙箱内实际执行 `docker compose up --build`；
-> Compose YAML 已通过解析校验，Dockerfile 的启动命令已用同款 Gunicorn 实测。
+> Compose YAML 已通过内容校验，Dockerfile 的 Gunicorn 启动命令已用同款参数实测，
+> 成品目录通过 `REPORTS_DIR=/data/reports` 与数据库同在 `archive-data` 卷。
 > 在装有 Docker 的环境执行 `docker compose up --build` 即可按上述方式验收。
 
 ## 八、边界与未完成项
 
 - 面向单机档案室内网使用，未加登录鉴权/多用户与操作权限；`SECRET_KEY` 可由环境变量覆盖。
-- 制表在请求内从快照同步生成（数据量为档案 CSV 规模，毫秒级）；
+- 制表在请求内从只读快照同步流式生成（档案 CSV 规模下毫秒到秒级）；
   `reports.status` 保留 `running/ready/failed` 状态位与失败信息，但没有独立后台任务/进度条。
+- 快照隔离依赖 SQLite WAL 的只读长事务；若有人手动把数据库改回 `journal_mode=DELETE`，
+  并发写入时的快照语义会退化（应用每次连接都会重新置回 WAL）。
 - 更正路径按需求设计为“上传新批补录/替换”，未提供逐条编辑/删除依据的 UI
-  （`POST /reset` 可整体清空；需要单条删除时可再扩展）。
+  （`POST /reset` 可整体清空并清理成品；需要单条删除时可再扩展）。
 - 年份按整数公元年处理，不支持公元前/农历/民国纪年换算；如有需要可在 `csv_format` 扩展。
+- 成品文件按制表编号永久累积，未做保留期/归档清理策略；需要时可按 `reports` 记录定期清理。
 - 未做容器镜像的多架构构建与 CI；`requirements.txt` 固定了 Flask/Gunicorn 主版本。

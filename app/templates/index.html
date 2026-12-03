@@ -11,9 +11,8 @@
   <div class="head-actions">
     <form method="post" action="{{ url_for('web.tabulate') }}" class="inline-form">
       <button type="submit" class="btn btn-primary">① 开始制表（锁定开始时依据）</button>
-      <button type="submit" name="download" value="1" class="btn btn-secondary">制表并直接下载 CSV</button>
+      <button type="submit" name="download" value="1" class="btn btn-secondary">制表并直接下载完整清单</button>
     </form>
-    <a class="btn btn-ghost" href="{{ url_for('web.export_csv') }}">即时下载当前清单</a>
   </div>
 </section>
 
@@ -197,7 +196,7 @@
         <li>清单附带<b>重合年份区间</b>与<b>双方原件号</b>（多原件用分号连接）。</li>
         <li>一张照片没有这样的依据对，清单中输出一行 <span class="tag tag-pending">待补证</span>。</li>
         <li>新批可补录新依据或替换同照片同号依据；合并后若有<b>缺失引用</b>或<b>循环</b>，整批退回、沿用原依据。</li>
-        <li>每次“开始制表”生成不可变快照清单；制表期间仍可上传更正，但清单始终采用开始制表时的依据。</li>
+        <li>每次“开始制表”按开始时刻已入库的依据逐张生成不可变清单并落盘；制表期间仍可上传更正，但本次清单不包含这些更正，成品可按制表编号反复下载（重启后仍有效）。</li>
       </ol>
     </div>
   </div>
